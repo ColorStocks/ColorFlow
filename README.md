@@ -14,9 +14,11 @@
 **Editing**
 - Multi-track timeline with trimming, snapping, magnet mode and markers
 - Keyframes for position, scale, rotation, opacity and volume
+- Easing curve editor with presets, bounce, elastic and steps
+- Mirror, vertical flip and animatable 3D perspective
 - Speed control, fades and simple transitions
 - Color filters, brightness, contrast and saturation
-- Text with font, size, color, outline, shadow and alignment
+- Multi-line text (`Shift+Enter`) with font, size, color, outline, shadow and alignment
 - Fit, fill and crop for any aspect ratio
 
 **Audio**
@@ -62,25 +64,34 @@ The installer is not code-signed, so Windows SmartScreen may show a warning. Cli
 | `N` / `P` | Toggle snapping / magnet |
 | `←` / `→` | Step one frame |
 | `Home` / `End` | Go to start / end |
+| `Shift+Z` | Fit the timeline to the window |
 | `Ctrl` + wheel | Zoom the timeline |
 | Middle-button drag | Pan the timeline |
 | Wheel on preview | Scale the selected layer |
 | Double-click on preview | Fit the layer to the screen |
 
 ## Building from source
-Requirements: CMake, Git, Visual Studio Build Tools with C++, and an internet connection for the dependencies.
+Requirements: CMake, Git, Visual Studio Build Tools with C++, FFmpeg and an internet connection. `scripts\install_requirements.bat` installs them with winget.
 
 ```bat
-build.bat
+scripts\build.bat
 ```
 
-To run a local build, keep `ffmpeg.exe` and `ffprobe.exe` next to `ColorFlow.exe`.
-
-To create the installer, install [NSIS](https://nsis.sourceforge.io), put `ColorFlow.exe`, `ffmpeg.exe`, `ffprobe.exe` and `FFmpeg-LICENSE.txt` in `dist/`, then run:
+To build the installer (downloads FFmpeg and installs NSIS if needed):
 
 ```bat
-makensis installer.nsi
+scripts\build_installer.bat
 ```
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `src/` | Editor source code |
+| `assets/` | Icon and installer artwork |
+| `installer/` | NSIS script |
+| `scripts/` | Windows build scripts |
+| `docs/` | Images used by this README |
 
 ## Known limitations
 - No effects library, masks, blending modes, LUTs or speed curves yet

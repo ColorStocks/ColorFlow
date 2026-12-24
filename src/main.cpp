@@ -25,6 +25,7 @@
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
 #include <imstb_truetype.h>
+#include "titlebar.h"
 using std::string;
 const int SR=48000, FPS=30;
 int W=960,H=540,PW=960,PH=540;
@@ -62,16 +63,22 @@ static int pipeClose(FILE* f){
 }
 struct Key{float t,v,x1=.33f,y1=0,x2=.67f,y2=1; int hold=0;};
 static float bez(float a,float b,float s){float r=1-s;return 3*r*r*s*a+3*r*s*s*b+s*s*s;}
+static float shape(const Key&k,float u){
+    if(k.hold==1)return 0;
+    if(k.hold==2){const float n=7.5625f,d=2.75f;if(u<1/d)return n*u*u;if(u<2/d){u-=1.5f/d;return n*u*u+.75f;}if(u<2.5f/d){u-=2.25f/d;return n*u*u+.9375f;}u-=2.625f/d;return n*u*u+.984375f;}
+    if(k.hold==3)return u<=0?0.f:u>=1?1.f:powf(2,-10*u)*sinf((u*10-.75f)*2.0944f)+1;
+    if(k.hold==4)return std::floor(u*6)/6;
+    float lo=0,hi=1;for(int n=0;n<18;n++){float t=(lo+hi)/2;(bez(k.x1,k.x2,t)<u?lo:hi)=t;}
+    return bez(k.y1,k.y2,lo);
+}
 struct Prop{
     float base=0; std::vector<Key> k;
     float at(float t)const{
         if(k.empty())return base;
         if(t<=k[0].t)return k[0].v;
         for(size_t i=0;i+1<k.size();i++) if(t<k[i+1].t){
-            const Key&a=k[i]; if(a.hold)return a.v;
-            float u=(t-a.t)/(k[i+1].t-a.t),lo=0,hi=1;
-            for(int n=0;n<18;n++){float m=(lo+hi)/2;(bez(a.x1,a.x2,m)<u?lo:hi)=m;}
-            return a.v+(k[i+1].v-a.v)*bez(a.y1,a.y2,lo);
+            const Key&a=k[i];
+            return a.v+(k[i+1].v-a.v)*shape(a,(t-a.t)/(k[i+1].t-a.t));
         }
         return k.back().v;
     }
@@ -88,7 +95,7 @@ static bool scrub=false;
 static float ease_(float&v,float to,float sp){v+=(to-v)*(1-expf(-ImGui::GetIO().DeltaTime*sp));return v;}
 static bool Btn(const char*l,const ImVec2&sz=ImVec2(0,0)){
     bool hit=ImGui::Button(l,sz); ImGuiStorage*st=ImGui::GetStateStorage(); ImGuiID id=ImGui::GetItemID();
-    float*h=st->GetFloatRef(id,0),*p=st->GetFloatRef(id+1,0); ease_(*h,ImGui::IsItemHovered()?1.f:0.f,14); if(hit)*p=1; ease_(*p,0,7);
+    st->GetFloatRef(id,0); float*p=st->GetFloatRef(id+1,0),*h=st->GetFloatRef(id,0); ease_(*h,ImGui::IsItemHovered()?1.f:0.f,14); if(hit)*p=1; ease_(*p,0,7);
     ImVec2 a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax(); auto*dl=ImGui::GetWindowDrawList();
     if(*h>.01f){float g=3**h;dl->AddRect({a.x-g,a.y-g*.6f},{b.x+g,b.y+g*.6f},IM_COL32(198,244,50,int(170**h)),16,0,1.5f);}
     if(*p>.02f){float g=3+10*(1-*p);dl->AddRect({a.x-g,a.y-g*.6f},{b.x+g,b.y+g*.6f},IM_COL32(198,244,50,int(220**p)),18,0,2);}
@@ -115,13 +122,19 @@ static void drawText(const string&key,std::vector<uint8_t>&buf,float*box){
     if(font.empty()){std::ifstream f(files[fn],std::ios::binary);if(f)font.assign(std::istreambuf_iterator<char>(f),{});}
     buf.assign(size_t(W)*H*4,0); stbtt_fontinfo fi; if(font.empty()||!stbtt_InitFont(&fi,(unsigned char*)font.data(),0))return;
     std::vector<int> cp; for(size_t i=0;i<txt.size();i++){int c=(unsigned char)txt[i];if(c>=0xC0&&c<0xE0&&i+1<txt.size())c=((c&31)<<6)|(txt[++i]&63);cp.push_back(c);}
-    float sc=stbtt_ScaleForPixelHeight(&fi,H*.11f*sz/100.f),tw=0; int adv,lsb; for(int c:cp){stbtt_GetCodepointHMetrics(&fi,c,&adv,&lsb);tw+=adv*sc;}
+    std::vector<std::vector<int>> rows(1); for(int c:cp){if(c=='\n')rows.emplace_back();else rows.back().push_back(c);}
+    float sc=stbtt_ScaleForPixelHeight(&fi,H*.11f*sz/100.f),tw=0; int adv,lsb;
+    auto width=[&](const std::vector<int>&r){float w=0;for(int c:r){stbtt_GetCodepointHMetrics(&fi,c,&adv,&lsb);w+=adv*sc;}return w;};
+    for(auto&r:rows)tw=std::max(tw,width(r));
     if(tw>W*.9f){sc*=W*.9f/tw;tw=W*.9f;}
-    float left=al==0?W*.05f:al==2?W*.95f-tw:(W-tw)/2,x=left; int base=H/2+int(H*.035f*sz/100.f);
+    const float lh=H*.12f*sz/100.f; float left=al==0?W*.05f:al==2?W*.95f-tw:(W-tw)/2;
+    int base=H/2+int(H*.035f*sz/100.f-lh*(rows.size()-1)/2);
     std::vector<uint8_t> mask(size_t(W)*H,0);
-    for(int c:cp){int w,h,ox,oy;unsigned char*g=stbtt_GetCodepointBitmap(&fi,0,sc,c,&w,&h,&ox,&oy);
+    for(auto&r:rows){float x=left+(tw-width(r))*al*.5f;
+    for(int c:r){int w,h,ox,oy;unsigned char*g=stbtt_GetCodepointBitmap(&fi,0,sc,c,&w,&h,&ox,&oy);
         for(int j=0;j<h;j++)for(int i=0;i<w;i++){int X=int(x)+ox+i,Y=base+oy+j;if(X<0||Y<0||X>=W||Y>=H)continue;uint8_t&m=mask[size_t(Y)*W+X];m=std::max(m,g[j*w+i]);}
         stbtt_FreeBitmap(g,nullptr); stbtt_GetCodepointHMetrics(&fi,c,&adv,&lsb);x+=adv*sc;}
+    base+=int(lh);}
     auto stamp=[&](int dx,int dy,int rad,int R0,int G0,int B0,float op){
         for(int y=0;y<H;y++)for(int xx=0;xx<W;xx++){int m=mask[size_t(y)*W+xx];if(!m)continue;
             for(int j=-rad;j<=rad;j++)for(int i=-rad;i<=rad;i++){int X=xx+dx+i,Y=y+dy+j;if(i*i+j*j>rad*rad||X<0||Y<0||X>=W||Y>=H)continue;
@@ -130,7 +143,7 @@ static void drawText(const string&key,std::vector<uint8_t>&buf,float*box){
                 else{const int col[3]={R0,G0,B0};for(int k=0;k<3;k++)d[k]=uint8_t((col[k]*a+d[k]*da*(1-a))/out);d[3]=uint8_t(out*255);}}}};
     int o=ol*H/540,off=std::max(2,H/120);
     if(sh)stamp(off,off,0,0,0,0,.6f); if(o>0)stamp(0,0,o,0,0,0,1); stamp(0,0,0,cr,cg,cbl,1);
-    box[0]=std::max(0.f,left/W-.01f);box[2]=std::max(0.f,1-(left+tw)/W-.01f);box[1]=box[3]=std::max(0.f,.5f-.09f*sz/100.f);
+    box[0]=std::max(0.f,left/W-.01f);box[2]=std::max(0.f,1-(left+tw)/W-.01f);box[1]=box[3]=std::max(0.f,.5f-.09f*sz/100.f-lh*(rows.size()-1)/2/H);
 }
 struct Dec{
     std::vector<uint8_t> out; float used[5]={}; Uint32 at=0; string drawn;
@@ -145,11 +158,19 @@ struct Dec{
     void prime(const Media&m,double t){long f=m.image?0:long(t*FPS);if(m.image&&tex)return;if(!p||next!=f)open(m,f);}
     void upload(const float*a){
         if(!tex){tex=SDL_CreateTexture(R,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,W,H);SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);}
-        std::copy(a,a+5,used); out=buf;
-        if(a[0]||a[1]||a[2]||a[3])for(size_t i=0;i+3<out.size();i+=4){
-            float g=.299f*buf[i]+.587f*buf[i+1]+.114f*buf[i+2];
-            for(int k=0;k<3;k++){float v=g+(buf[i+k]-g)*(1+a[2]);v=(v-128)*(1+a[1])+128+a[0]*128+(k==0?a[3]:k==2?-a[3]:0)*40;out[i+k]=(uint8_t)std::max(0.f,std::min(255.f,v));}}
-        if(a[4]>0)for(int y=0;y<H;y++){uint32_t*r=(uint32_t*)out.data()+size_t(y)*W;std::reverse(r,r+W);}
+        std::copy(a,a+5,used);
+        const bool color=a[0]||a[1]||a[2]||a[3], mirror=a[4]>0;
+        if(!color&&!mirror){SDL_UpdateTexture(tex,nullptr,buf.data(),W*4);return;}
+        out=buf;
+        if(color){
+            const int S=int((1+a[2])*256),C=int((1+a[1])*256);
+            const int off[3]={int(128+a[0]*128+a[3]*40),int(128+a[0]*128),int(128+a[0]*128-a[3]*40)};
+            for(size_t i=0;i+3<out.size();i+=4){
+                if(!buf[i+3])continue;
+                const int g=(77*buf[i]+150*buf[i+1]+29*buf[i+2])>>8;
+                for(int k=0;k<3;k++){int v=g+(((buf[i+k]-g)*S)>>8);v=(((v-128)*C)>>8)+off[k];out[i+k]=uint8_t(std::max(0,std::min(255,v)));}}
+        }
+        if(mirror)for(int y=0;y<H;y++){uint32_t*r=(uint32_t*)out.data()+size_t(y)*W;std::reverse(r,r+W);}
         SDL_UpdateTexture(tex,nullptr,out.data(),W*4);
     }
     SDL_Texture* get(const Media&m,double t,const float*a,const string&txt,float*box){
@@ -164,11 +185,11 @@ struct Dec{
         last=f; return tex;
     }
 };
-const int NP=7;
-const char* PN[NP]={"Position X","Position Y","Scale X","Scale Y","Rotation","Opacity","Volume"};
+const int NP=9; const int GRID=12;
+const char* PN[NP]={"Position X","Position Y","Scale X","Scale Y","Rotation","Opacity","Volume","Tilt X","Tilt Y"};
 struct Clip{
     int media=0,track=0; float start=0,in=0,len=5,fin=0,fout=0,sdur=.5f; int sin_=0,sout=0; float cl=0,ct=0,cr=0,cb=0;
-    Prop p[NP]; std::shared_ptr<Dec> dec; float spd=1,diss=0,adj[5]={}; float vs=0,vl=0,pop=0; string text,style="0 100 255 255 255 3 1 1"; bool mute=false;
+    Prop p[NP]; std::shared_ptr<Dec> dec; float spd=1,diss=0,adj[5]={}; float vs=0,vl=0,pop=0; string text,style="0 100 255 255 255 3 1 1"; bool mute=false,flipV=false;
     Clip(){p[2].base=p[3].base=p[5].base=p[6].base=1;}
     float fade(float l)const{float a=1,fi=std::min(fin,len),fo=std::min(fout,len);if(fi+fo>len&&fi+fo>0){float k=len/(fi+fo);fi*=k;fo*=k;}
         if(fi>0)a*=std::min(1.f,l/fi); if(fo>0)a*=std::min(1.f,(len-l)/fo); return std::max(0.f,a);}
@@ -178,7 +199,8 @@ std::vector<Media> media; std::vector<Clip> clips;
 static ImVec2 fitOf(const Media&m){float a=m.ar>0?m.ar:float(W)/H,c=float(W)/H;return a>c?ImVec2(1,c/a):ImVec2(a/c,1);}
 static ImVec2 uvOf(const Clip&c,float u,float v){ImVec2 f=fitOf(media[c.media]);return ImVec2(.5f+(u-.5f)*f.x,.5f+(v-.5f)*f.y);}
 static int lanes(bool visual){int n=0;for(auto&c:clips)if(media[c.media].visual==visual)n=std::max(n,c.track+1);return n;}
-static void tidy(int moved){ // sem sobreposição na mesma trilha e sem trilhas vazias
+static ImVec2 gridUV(const Clip&c,int i,int j){ImVec2 u=uvOf(c,c.cl+(1-c.cr-c.cl)*i/GRID,c.ct+(1-c.cb-c.ct)*j/GRID);if(c.flipV)u.y=1-u.y;return u;}
+static void tidy(int moved){ // no overlaps on a track and no empty tracks
     if(moved>=0){Clip&m=clips[moved];bool hit=true;while(hit){hit=false;for(auto&o:clips)if(&o!=&m&&o.track==m.track&&media[o.media].visual==media[m.media].visual&&m.start<o.start+o.len-.001f&&o.start<m.start+m.len-.001f){m.track++;hit=true;break;}}}
     for(int v=0;v<2;v++){int k=0,n=lanes(v);for(int l=0;l<n;l++){bool used=false;for(auto&c:clips)if(media[c.media].visual==(v==1)&&c.track==l){c.track=k;used=true;}if(used)k++;}}
 }
@@ -210,7 +232,7 @@ static void place(int i,float at,int lane){
     if(at<0){at=0;for(auto&o:clips)if(o.track==lane&&media[o.media].visual==media[i].visual)at=std::max(at,o.start+o.len);}
     c.start=at;clips.push_back(c);tidy((int)clips.size()-1);
 }
-const char*GN[5]={"Position","Scale","Rotation","Opacity","Volume"}; const int GF[5]={0,2,4,5,6},GC[5]={2,2,1,1,1};
+const char*GN[6]={"Position","Scale","Rotation","Opacity","Volume","Perspective"}; const int GF[6]={0,2,4,5,6,7},GC[6]={2,2,1,1,1,2};
 static int keyAt(const Prop&p,float t){for(int i=0;i<(int)p.k.size();i++)if(std::fabs(p.k[i].t-t)<.5f/FPS)return i;return -1;}
 static void dropKeys(Clip&c,int g,float t){for(int i=GF[g];i<GF[g]+GC[g];i++){Prop&p=c.p[i];int k=keyAt(p,t);if(k>=0){p.base=p.k[k].v;p.k.erase(p.k.begin()+k);}}}
 static bool diamond(bool on,bool animated){
@@ -231,7 +253,7 @@ static void mix(float*out,long long from,int n){
         } }
     for(int i=0;i<n*2;i++)out[i]=std::max(-1.f,std::min(1.f,out[i]));
 }
-// Calcula os 4 cantos de cada camada visível; serve para preview e exportação
+// Computes the 4 corners of each visible layer; used by preview and export
 template<class F> static void compose(float T,F draw){
     auto one=[&](Clip&c,float l,float mul){
         float s=c.in+l*c.spd;
@@ -240,9 +262,13 @@ template<class F> static void compose(float T,F draw){
         auto slide=[&](int d,float u){ float q=std::max(0.f,1-u/std::max(.01f,std::min(c.sdur,c.len/2))); q=q*q*q;
             if(d==1)x+=q; if(d==2)x-=q; if(d==3)y-=q; if(d==4)y+=q; };
         slide(c.sin_,l); slide(c.sout,c.len-l);
-        ImVec2 v[4]; const float px_[4]={c.cl,1-c.cr,1-c.cr,c.cl},py_[4]={c.ct,c.ct,1-c.cb,1-c.cb};
-        for(int i=0;i<4;i++){ImVec2 f=fitOf(media[c.media]);float px=(px_[i]-.5f)*W*f.x*sx,py=(py_[i]-.5f)*H*f.y*sy;
-            v[i]=ImVec2(W*(.5f+x)+px*cosf(a)-py*sinf(a),H*(.5f+y)+px*sinf(a)+py*cosf(a));}
+        ImVec2 v[(GRID+1)*(GRID+1)]; const ImVec2 f=fitOf(media[c.media]);
+        const float rx=c.p[7].at(s)*0.0174533f,ry=c.p[8].at(s)*0.0174533f,fl=W*1.2f;
+        for(int j=0;j<=GRID;j++)for(int i=0;i<=GRID;i++){
+            float px=(c.cl+(1-c.cr-c.cl)*i/GRID-.5f)*W*f.x*sx,py=(c.ct+(1-c.cb-c.ct)*j/GRID-.5f)*H*f.y*sy;
+            float z=px*sinf(ry); px*=cosf(ry); const float z2=py*sinf(rx)+z*cosf(rx); py=py*cosf(rx)-z*sinf(rx);
+            const float k=fl/std::max(fl*.2f,fl+z2); px*=k;py*=k;
+            v[j*(GRID+1)+i]=ImVec2(W*(.5f+x)+px*cosf(a)-py*sinf(a),H*(.5f+y)+px*sinf(a)+py*cosf(a));}
         float al=std::max(0.f,std::min(1.f,c.p[5].at(s)*c.fade(l)));
         SDL_Texture*tx=c.dec->get(media[c.media],s,c.adj,c.text.empty()?c.text:c.text+"\x1f"+c.style,&c.cl);
         draw(c,tx,v,(int)(al*mul*255));
@@ -257,13 +283,14 @@ template<class F> static void compose(float T,F draw){
 static string snapshot(){
     std::ostringstream f; f<<clips.size()<<'\n';
     for(auto&c:clips){f<<c.media<<' '<<c.track<<' '<<c.start<<' '<<c.in<<' '<<c.len<<' '<<c.fin<<' '<<c.fout<<' '<<c.sdur<<' '<<c.sin_<<' '<<c.sout<<' '<<c.cl<<' '<<c.ct<<' '<<c.cr<<' '<<c.cb<<' '<<c.spd<<' '<<c.diss; for(float v:c.adj)f<<' '<<v; f<<' '<<std::quoted(c.text);
-        for(auto&p:c.p){f<<' '<<p.base<<' '<<p.k.size(); for(auto&k:p.k)f<<' '<<k.t<<' '<<k.v<<' '<<k.x1<<' '<<k.y1<<' '<<k.x2<<' '<<k.y2<<' '<<k.hold;} if(c.mute)f<<" m"; if(!c.text.empty())f<<" s "<<std::quoted(c.style); f<<'\n';}
+        for(int n=0;n<7;n++){Prop&p=c.p[n];f<<' '<<p.base<<' '<<p.k.size(); for(auto&k:p.k)f<<' '<<k.t<<' '<<k.v<<' '<<k.x1<<' '<<k.y1<<' '<<k.x2<<' '<<k.y2<<' '<<k.hold;} if(c.mute)f<<" m"; if(!c.text.empty())f<<" s "<<std::quoted(c.style);
+            if(c.flipV||c.p[7].base||c.p[8].base||!c.p[7].k.empty()||!c.p[8].k.empty()){f<<" t "<<c.flipV;for(int n=7;n<9;n++){Prop&p=c.p[n];f<<' '<<p.base<<' '<<p.k.size();for(auto&k:p.k)f<<' '<<k.t<<' '<<k.v<<' '<<k.x1<<' '<<k.y1<<' '<<k.x2<<' '<<k.y2<<' '<<k.hold;}} f<<'\n';}
     return f.str();
 }
 static void restore(std::istream&f){
     size_t n=0; f>>n; clips.clear(); clips.resize(n);
     for(auto&c:clips){f>>c.media>>c.track>>c.start>>c.in>>c.len>>c.fin>>c.fout>>c.sdur>>c.sin_>>c.sout>>c.cl>>c.ct>>c.cr>>c.cb>>c.spd>>c.diss; for(float&v:c.adj)f>>v; f>>std::quoted(c.text);
-        for(auto&p:c.p){size_t m;f>>p.base>>m;p.k.resize(m);for(auto&k:p.k)f>>k.t>>k.v>>k.x1>>k.y1>>k.x2>>k.y2>>k.hold;} f>>std::ws; if(f.peek()=='m'){f.get();c.mute=true;} f>>std::ws; if(f.peek()=='s'){f.get();f>>std::quoted(c.style);}}
+        for(int n=0;n<7;n++){Prop&p=c.p[n];size_t m;f>>p.base>>m;p.k.resize(m);for(auto&k:p.k)f>>k.t>>k.v>>k.x1>>k.y1>>k.x2>>k.y2>>k.hold;} f>>std::ws; if(f.peek()=='m'){f.get();c.mute=true;} f>>std::ws; if(f.peek()=='s'){f.get();f>>std::quoted(c.style);} f>>std::ws; if(f.peek()=='t'){f.get();f>>c.flipV;for(int n=7;n<9;n++){Prop&p=c.p[n];size_t m;f>>p.base>>m;p.k.resize(m);for(auto&k:p.k)f>>k.t>>k.v>>k.x1>>k.y1>>k.x2>>k.y2>>k.hold;}}}
 }
 static string utf8(const wchar_t*w){char*u=SDL_iconv_string("UTF-8","UTF-16LE",(const char*)w,(SDL_wcslen(w)+1)*2);string r=u?u:"";SDL_free(u);return r;}
 static string projPath="project.cflow"; static std::vector<float> marks;
@@ -307,7 +334,7 @@ static string pickSave(int fmt){
     return fmt==0?"export.mp4":fmt==1?"export.mp3":"export.wav";
 #endif
 }
-static string videoCodec(bool hevc){ // NVIDIA, Intel ou AMD; cai para a CPU se nenhuma funcionar
+static string videoCodec(bool hevc){ // NVIDIA, Intel or AMD; falls back to the CPU if none works
     static string best[2]; string&out=best[hevc];
     if(useGpu){
         if(!out.empty())return out;
@@ -323,7 +350,8 @@ int main(){
      std::vector<wchar_t> old(32768);GetEnvironmentVariableW(L"PATH",old.data(),32768);SetEnvironmentVariableW(L"PATH",(dir+L";"+old.data()).c_str());}
 #endif
     SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO);
-    SDL_Window*win=SDL_CreateWindow("ColorFlow",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,1400,850,SDL_WINDOW_RESIZABLE);
+    SDL_Window*win=SDL_CreateWindow("ColorFlow 1.1.0",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,1400,850,SDL_WINDOW_RESIZABLE);
+    tb::Init(win); SDL_SetWindowMinimumSize(win,1000,650);
     R=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
     SDL_AudioSpec want{}; want.freq=SR; want.format=AUDIO_F32SYS; want.channels=2; want.samples=1024;
     SDL_AudioDeviceID dev=SDL_OpenAudioDevice(nullptr,0,&want,nullptr,0); SDL_PauseAudioDevice(dev,0);
@@ -345,7 +373,7 @@ int main(){
     ImFont*big=io0.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf",18),*serif=nullptr;
     if(FILE*f=fopen("C:/Windows/Fonts/segoeuib.ttf","rb")){fclose(f);serif=io0.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeuib.ttf",60);big=io0.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeuib.ttf",56);}
     std::vector<std::shared_ptr<Dec>> thumbs; bool lock=true; float ktime=0; int tab=0,lastTab=0; bool snapOn=true,magnet=true,hasClip=false,wasHome=true,rec=false; Clip clipb; float raw=0,guide=-1,page=0,tabA=1,recAt=0,level=0; SDL_AudioDeviceID mic=0; std::string micName; std::vector<float> take; std::vector<string> redo;
-    int ask=-1,kill_=-1,order=0; bool kfSel=false; std::vector<std::pair<int,Key>> kclip; Uint32 enterAt=SDL_GetTicks();
+    int ask=-1,kill_=-1,order=0; bool kfSel=false; int kfClip=-1; std::vector<std::pair<int,Key>> kclip; Uint32 enterAt=SDL_GetTicks();
     auto in=[&](float delay){float k=std::max(0.f,std::min(1.f,((SDL_GetTicks()-enterAt)/1000.f-delay)/.55f));return 1-(1-k)*(1-k)*(1-k);};
     Uint32 splashStart=SDL_GetTicks(),splashEnd=splashStart+2200; enterAt=splashEnd-250; string toast; float cutAt=0,cutFx=0; int dirty=4; Uint32 toastAt=0,autoAt=0; int rate=0,codec=0; auto say=[&](const string&m){toast=m;toastAt=SDL_GetTicks();};
     long long written=0; string exOut; Uint32 exStart=0; bool exCancel=false; FILE*ex=nullptr; int exF=0,exN=0; SDL_Texture*target=nullptr;
@@ -360,13 +388,15 @@ int main(){
         f.write((char*)take.data(),n); f.close(); place(addMedia(path),recAt,0);
     };
     int lm=-1,lt=0; float ls=0;
+    struct Ghost{float start,len;int track;bool visual;float life;}; std::vector<Ghost> ghosts;
     auto findSel=[&]{int best=-1;float d=1e9f;for(int i=0;i<(int)clips.size();i++)if(clips[i].media==lm){float q=std::fabs(clips[i].start-ls)+std::abs(clips[i].track-lt)*.5f+(i==sel?0:.01f);if(q<d){d=q;best=i;}}return best;};
     while(run){
-        if(!playing&&!ex&&!rec&&(SDL_GetWindowFlags(win)&SDL_WINDOW_MINIMIZED))SDL_WaitEventTimeout(nullptr,200);
+        tb::Idle(win,playing||ex||rec);
         SDL_Event e; while(SDL_PollEvent(&e)){ImGui_ImplSDL2_ProcessEvent(&e);
             if(e.type==SDL_QUIT)run=false; if(SDL_GetTicks()<splashEnd&&(e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_KEYDOWN)){splashEnd=SDL_GetTicks();enterAt=splashEnd;continue;} if(e.type==SDL_MOUSEBUTTONUP||e.type==SDL_KEYDOWN||e.type==SDL_KEYUP||e.type==SDL_TEXTINPUT||e.type==SDL_DROPFILE)dirty=4;
             if(e.type==SDL_DROPFILE){if(!ex){stop();import(e.drop.file);home=false;}SDL_free(e.drop.file);}}
         ImGui_ImplSDLRenderer2_NewFrame(); ImGui_ImplSDL2_NewFrame(); ImGui::NewFrame();
+        tb::Draw(win,"ColorFlow 1.1.0",playing||ex||rec);
         for(auto&m:media)if(m.job.valid()&&m.job.wait_for(std::chrono::seconds(0))==std::future_status::ready)m.pcm=m.job.get();
         if(rec){float b[4096];Uint32 n;level*=.9f;while((n=SDL_DequeueAudio(mic,b,sizeof b))>0){take.insert(take.end(),b,b+n/4);for(Uint32 i=0;i<n/4;i++)level=std::max(level,std::fabs(b[i]));}}
         if(rec&&(home||ex))stopRec();
@@ -374,7 +404,7 @@ int main(){
         ImGuiIO&io=ImGui::GetIO(); bool play=false,split=false,del=false;
         if(!io.WantTextInput&&!ex&&!home){
             if(io.KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_Z)&&!hist.empty()){redo.push_back(cur);cur=hist.back();hist.pop_back();std::istringstream f(cur);restore(f);sel=findSel();}
-            play=ImGui::IsKeyPressed(ImGuiKey_Space,false); split=ImGui::IsKeyPressed(ImGuiKey_B,false)||(ImGui::IsKeyPressed(ImGuiKey_S,false)&&!io.KeyCtrl); del=ImGui::IsKeyPressed(ImGuiKey_Delete)||ImGui::IsKeyPressed(ImGuiKey_Backspace,false); if(ImGui::IsKeyPressed(ImGuiKey_Home)){stop();T=0;scrollTo=0;} if(ImGui::IsKeyPressed(ImGuiKey_End)){stop();T=total();} if(del&&kfSel&&sel>=0&&sel<(int)clips.size()){for(int g=0;g<5;g++)dropKeys(clips[sel],g,ktime);del=false;kfSel=false;say("Keyframe removed");}
+            play=ImGui::IsKeyPressed(ImGuiKey_Space,false); split=ImGui::IsKeyPressed(ImGuiKey_B,false)||(ImGui::IsKeyPressed(ImGuiKey_S,false)&&!io.KeyCtrl); del=ImGui::IsKeyPressed(ImGuiKey_Delete)||ImGui::IsKeyPressed(ImGuiKey_Backspace,false); if(ImGui::IsKeyPressed(ImGuiKey_Home)){stop();T=0;scrollTo=0;} if(ImGui::IsKeyPressed(ImGuiKey_End)){stop();T=total();} if(del&&kfSel&&sel>=0&&sel<(int)clips.size()){for(int g=0;g<6;g++)dropKeys(clips[sel],g,ktime);del=false;kfSel=false;say("Keyframe removed");}
             if(io.KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_S,false)){
                 string p=io.KeyShift?pickProject(true):projPath;
                 if(!p.empty()){if(save(p)){projPath=p;say("Project saved");}else say("Could not save the project");}}
@@ -382,10 +412,10 @@ int main(){
             if(io.KeyCtrl&&io.KeyShift&&ImGui::IsKeyPressed(ImGuiKey_V,false)&&hasClip&&sel>=0&&sel<(int)clips.size()){Clip&c=clips[sel];
                 for(int i=0;i<NP;i++){c.p[i]=clipb.p[i];for(auto&k:c.p[i].k)k.t+=c.in-clipb.in;}
                 for(int i=0;i<5;i++)c.adj[i]=clipb.adj[i];
-                c.fin=clipb.fin;c.fout=clipb.fout;c.diss=clipb.diss;c.sin_=clipb.sin_;c.sout=clipb.sout;c.sdur=clipb.sdur;c.mute=clipb.mute;if(!c.text.empty()&&!clipb.text.empty())c.style=clipb.style;
+                c.fin=clipb.fin;c.fout=clipb.fout;c.diss=clipb.diss;c.sin_=clipb.sin_;c.sout=clipb.sout;c.sdur=clipb.sdur;c.mute=clipb.mute;c.flipV=clipb.flipV;if(!c.text.empty()&&!clipb.text.empty())c.style=clipb.style;
                 if(c.text.empty()&&clipb.text.empty()){c.cl=clipb.cl;c.ct=clipb.ct;c.cr=clipb.cr;c.cb=clipb.cb;}
                 say("Properties pasted");}
-            bool onSel=sel>=0&&sel<(int)clips.size();
+            if(sel!=kfClip)kfSel=false; bool onSel=sel>=0&&sel<(int)clips.size();
             if(io.KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_C,false)&&kfSel&&onSel){kclip.clear();for(int i=0;i<NP;i++){int j=keyAt(clips[sel].p[i],ktime);if(j>=0)kclip.push_back({i,clips[sel].p[i].k[j]});}say("Keyframe copied");}
             else if(io.KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_C,false)&&onSel)kclip.clear();
             if(io.KeyCtrl&&!io.KeyShift&&ImGui::IsKeyPressed(ImGuiKey_V,false)&&!kclip.empty()&&onSel){Clip&c=clips[sel];
@@ -405,22 +435,27 @@ int main(){
             if(io.KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_D,false)&&sel>=0&&sel<(int)clips.size()){Clip c=clips[sel];c.dec.reset();c.start+=c.len;clips.push_back(c);sel=(int)clips.size()-1;tidy(sel);}
             if(ImGui::IsKeyPressed(ImGuiKey_LeftArrow)){stop();T=std::max(0.f,T-1.f/FPS);}
             if(ImGui::IsKeyPressed(ImGuiKey_RightArrow)){stop();T+=1.f/FPS;}
-            if(io.KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_O,false)){stop();thumbs.clear();hasClip=false;load();sel=-1;}
+            if(io.KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_O,false)){stop();thumbs.clear();hasClip=false;if(load()){cur=snapshot();hist.clear();redo.clear();}sel=-1;kfSel=false;}
         }
-        ImVec2 D=io.DisplaySize; float top=D.y*.6f;
+        ImVec2 D(io.DisplaySize.x,io.DisplaySize.y-tb::H); float top=D.y*.6f; // area below the title bar
         auto begin=[&](const char*n,float x,float y,float w,float h){float o_=1-in(n[0]=='L'?0.f:n[0]=='T'?.18f:n[2]=='o'?.12f:.06f);
-            if(n[0]=='L')x-=o_*w; else if(n[0]=='T')y+=o_*h; else if(n[2]=='o')x+=o_*w; else y-=o_*h;ImGui::SetNextWindowPos({x,y});ImGui::SetNextWindowSize({w,h});
+            if(n[0]=='L')x-=o_*w; else if(n[0]=='T')y+=o_*h; else if(n[2]=='o')x+=o_*w; else y-=o_*h;ImGui::SetNextWindowPos({x,y+tb::H});ImGui::SetNextWindowSize({w,h});
             ImGui::Begin(n,nullptr,ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse|(n[0]=='T'?ImGuiWindowFlags_NoScrollWithMouse:0));};
         if(home){
-            ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize(D);ImGui::Begin("Home",nullptr,ImGuiWindowFlags_NoDecoration);
+            ImGui::SetNextWindowPos({0,tb::H});ImGui::SetNextWindowSize(D);ImGui::Begin("Home",nullptr,ImGuiWindowFlags_NoDecoration);
             order=0; auto mid=[&](float w){ImGui::SetCursorPosY(ImGui::GetCursorPosY()+30*(1-in(.07f*order++)));ImGui::SetCursorPosX((D.x-w)/2);};
             ImGui::TextColored(lime,"~ ColorFlow");
             auto line=[&](ImFont*f,const char*t,ImVec4 col){ImGui::PushFont(f);mid(ImGui::CalcTextSize(t).x);ImGui::TextColored(col,"%s",t);ImGui::PopFont();};
             ImGui::SetCursorPosY(D.y*.18f+(1-page)*60); line(big,"Edit your videos",white); line(serif,"way faster",lime); line(big,"and animate everything.",white);
             ImGui::Dummy({0,16});
-            mid(280); ImGui::PushStyleColor(ImGuiCol_Button,lime);ImGui::PushStyleColor(ImGuiCol_Text,black); bool fresh=Btn("New project",{280,48}); if(fresh){marks.clear();projPath="project.cflow";} ImGui::PopStyleColor(2); if(fresh){clips.clear();media.clear();thumbs.clear();hasClip=false;hist.clear();cur=snapshot();sel=-1;T=0;home=false;}
+            {ImVec2 p=ImGui::GetCursorScreenPos();float t=float(ImGui::GetTime()),k=in(.3f);
+             for(int i=0;i<25;i++){float h=(3+11*std::fabs(sinf(t*2.2f+i*.55f))*(1-std::fabs(i-12)/16.f))*k,x=D.x/2-150+i*12.f;
+                 ImGui::GetWindowDrawList()->AddRectFilled({x,p.y+14-h},{x+5,p.y+14+h},IM_COL32(198,244,50,200),3);}
+             ImGui::Dummy({0,32});}
+            mid(280); ImGui::PushStyleColor(ImGuiCol_Button,lime);ImGui::PushStyleColor(ImGuiCol_Text,black); bool fresh=Btn("New project",{280,48}); if(fresh){marks.clear();projPath="project.cflow";std::error_code e;std::filesystem::copy_file("project.cflow","previous.cflow",std::filesystem::copy_options::overwrite_existing,e);} ImGui::PopStyleColor(2); if(fresh){clips.clear();media.clear();thumbs.clear();hasClip=false;hist.clear();cur=snapshot();sel=-1;T=0;home=false;}
             mid(280); if(Btn("Open project file...",{280,40})){string p=pickProject(false);if(!p.empty()){thumbs.clear();hasClip=false;if(load(p)){projPath=p;cur=snapshot();hist.clear();redo.clear();sel=-1;home=false;}else say("This file is not a valid project");}}
-            if(std::filesystem::exists("autosave.cflow")){mid(280); if(Btn("Recover autosave",{280,40})){thumbs.clear();hasClip=false;if(load("autosave.cflow")){projPath="project.cflow";cur=snapshot();hist.clear();redo.clear();sel=-1;home=false;}else say("Autosave is damaged");}}
+            static Uint32 autoFor=~0u; static bool hasAuto=false; if(autoFor!=enterAt){autoFor=enterAt;hasAuto=std::filesystem::exists("autosave.cflow");}
+            if(hasAuto){mid(280); if(Btn("Recover autosave",{280,40})){thumbs.clear();hasClip=false;if(load("autosave.cflow")){projPath="project.cflow";cur=snapshot();hist.clear();redo.clear();sel=-1;home=false;}else say("Autosave is damaged");}}
             mid(280); if(Btn("Open saved project",{280,48})){thumbs.clear();hasClip=false;load();cur=snapshot();home=false;}
             ImGui::Dummy({0,20}); float cw=std::min(330.f,(D.x-80)/3);
             auto card=[&](const char*id,const char*title,const std::vector<string>&lines){ImGui::BeginChild(id,{cw,std::max(1.f,190*in(.45f))},true);ImGui::TextColored(lime,"%s",title);ImGui::Separator();for(auto&l:lines)ImGui::TextUnformatted(l.c_str());ImGui::EndChild();};
@@ -453,7 +488,9 @@ int main(){
                 else ImGui::OpenPopup("micerr");}
         }
         if(ImGui::BeginPopup("micerr")){ImGui::Text("Could not open this microphone.");ImGui::EndPopup();}
-        if(rec){ImGui::ProgressBar(std::min(1.f,level),{-1,8},"");ImGui::Text("REC %.1fs",take.size()/2.f/SR);}
+        if(rec){ImGui::ProgressBar(std::min(1.f,level),{-1,8},"");{ImVec2 p=ImGui::GetCursorScreenPos();float k=.5f+.5f*sinf(float(ImGui::GetTime())*5);
+            ImGui::GetWindowDrawList()->AddCircleFilled({p.x+8,p.y+10},4+2*k,IM_COL32(232,64,64,int(150+105*k)));
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX()+22);ImGui::Text("REC %.1fs",take.size()/2.f/SR);}}
         ImGui::Separator();
         thumbs.resize(media.size()); bool made=false;
         for(int i=0;i<(int)media.size();i++){Media&m=media[i];if(m.path=="text:")continue;ImGui::PushID(i);
@@ -471,8 +508,10 @@ int main(){
             ImGui::PopID();}
         ImGui::End();
         if(ask>=0)ImGui::OpenPopup("Remove media?");
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::IsPopupOpen("Remove media?")?std::max(.05f,tb::FadeIn("remove")):1.f);
         if(ImGui::BeginPopupModal("Remove media?",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){ImGui::Text("This also removes its clips from the timeline.\nThis cannot be undone.");
             if(Btn("Remove",{140,0})){kill_=ask;ask=-1;ImGui::CloseCurrentPopup();} ImGui::SameLine(); if(Btn("Keep",{140,0})){ask=-1;ImGui::CloseCurrentPopup();} ImGui::EndPopup();}
+        ImGui::PopStyleVar();
         if(!ex&&kill_>=0&&kill_<(int)media.size()){stop();
             for(int i=(int)clips.size()-1;i>=0;i--){if(clips[i].media==kill_)clips.erase(clips.begin()+i);else if(clips[i].media>kill_)clips[i].media--;}
             media.erase(media.begin()+kill_); if(kill_<(int)thumbs.size())thumbs.erase(thumbs.begin()+kill_);
@@ -522,12 +561,16 @@ int main(){
          float k=std::max(.01f,std::min(av.x/W,av.y/H)*.92f),pw=k*W,ph=k*H; o.x+=(av.x-pw)/2;
          auto*dl=ImGui::GetWindowDrawList(); ImVec2 end(o.x+pw,o.y+ph);
          dl->AddRectFilled(o,end,IM_COL32(0,0,0,255)); dl->AddRect(o,end,LIME);
+         {static float glow=0;ease_(glow,playing?1.f:0.f,6);float k=glow*(.7f+.3f*sinf(float(ImGui::GetTime())*3));
+          if(k>.01f)for(int i=1;i<=4;i++)dl->AddRect({o.x-i*2.f,o.y-i*2.f},{end.x+i*2.f,end.y+i*2.f},IM_COL32(198,244,50,int(k*90/i)),float(i*2),0,2);}
          if(!ex){
             std::vector<std::pair<int,std::vector<ImVec2>>> quads;
             dl->PushClipRect(o,end,true);
-            compose(T,[&](Clip&c,SDL_Texture*t,ImVec2*v,int a){std::vector<ImVec2>q(4);for(int i=0;i<4;i++)q[i]={o.x+v[i].x*pw/W,o.y+v[i].y*ph/H};
-                dl->AddImageQuad((ImTextureID)(intptr_t)t,q[0],q[1],q[2],q[3],uvOf(c,c.cl,c.ct),uvOf(c,1-c.cr,c.ct),uvOf(c,1-c.cr,1-c.cb),uvOf(c,c.cl,1-c.cb),IM_COL32(255,255,255,a));
-                quads.push_back({int(&c-clips.data()),q});});
+            compose(T,[&](Clip&c,SDL_Texture*t,ImVec2*v,int a){
+                auto at=[&](int i,int j){ImVec2 p=v[j*(GRID+1)+i];return ImVec2(o.x+p.x*pw/W,o.y+p.y*ph/H);};
+                for(int j=0;j<GRID;j++)for(int i=0;i<GRID;i++)dl->AddImageQuad((ImTextureID)(intptr_t)t,at(i,j),at(i+1,j),at(i+1,j+1),at(i,j+1),
+                    gridUV(c,i,j),gridUV(c,i+1,j),gridUV(c,i+1,j+1),gridUV(c,i,j+1),IM_COL32(255,255,255,a));
+                quads.push_back({int(&c-clips.data()),{at(0,0),at(GRID,0),at(GRID,GRID),at(0,GRID)}});});
             dl->PopClipRect();
             std::vector<ImVec2> h;
             for(auto&q:quads)if(q.first==sel){auto&v=q.second; dl->AddQuad(v[0],v[1],v[2],v[3],LIME,2);
@@ -555,7 +598,7 @@ int main(){
                         return ImVec2(dx*cosf(a)+dy*sinf(a),-dx*sinf(a)+dy*cosf(a));};
                     ImVec2 l=local(m),l0=local({m.x-io.MouseDelta.x,m.y-io.MouseDelta.y});
                     if(hd<4){float f=hypotf(l.x,l.y)/std::max(1.f,hypotf(l0.x,l0.y));c.p[2].put(s,sx*f);c.p[3].put(s,sy*f);}
-                    else{ // 4 topo, 5 direita, 6 baixo, 7 esquerda
+                    else{ // 4 top, 5 right, 6 bottom, 7 left
                         bool vert=hd==4||hd==6; float sign=(hd==5||hd==6)?1.f:-1.f;
                         float&own=hd==4?c.ct:hd==5?c.cr:hd==6?c.cb:c.cl; float other=hd==4?c.cb:hd==5?c.cl:hd==6?c.ct:c.cr;
                         float dist=sign*(vert?l.y:l.x),dist0=sign*(vert?l0.y:l0.x),size=vert?H*fitOf(media[c.media]).y:W*fitOf(media[c.media]).x,sc=vert?sy:sx;
@@ -573,7 +616,9 @@ int main(){
             Clip&c=clips[sel]; float s=c.in+std::max(0.f,std::min(c.len,T-c.start))*c.spd;
             const char*tabs[5]={"Video","Audio","Animate","Adjust","Speed"};
             for(int i=0;i<5;i++){if(i)ImGui::SameLine(0,4);bool on=tab==i;if(on){ImGui::PushStyleColor(ImGuiCol_Button,lime);ImGui::PushStyleColor(ImGuiCol_Text,black);}
-                if(Btn(tabs[i]))tab=i; if(on)ImGui::PopStyleColor(2);}
+                if(Btn(tabs[i]))tab=i; if(on){ImGui::PopStyleColor(2);
+                    static float ux=0,uw=0; ImVec2 a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax(); float rx=a.x-ImGui::GetWindowPos().x; if(uw<=0){ux=rx;uw=b.x-a.x;} ease_(ux,rx,16); ease_(uw,b.x-a.x,16);
+                    float px=ImGui::GetWindowPos().x+ux; ImGui::GetWindowDrawList()->AddRectFilled({px+6,b.y+2},{px+uw-6,b.y+5},LIME,2);}}
             if(tab!=lastTab){lastTab=tab;tabA=0;} tabA+=(1-tabA)*(1-expf(-io.DeltaTime*12));
             ImGui::Dummy({0,6+(1-tabA)*30});
             if(tab==2){
@@ -591,11 +636,12 @@ int main(){
                 ImGui::SeparatorText("Filters");for(int i=0;i<5;i++){if(i)ImGui::SameLine();if(ImGui::SmallButton(fn[i]))std::copy(fv[i],fv[i]+4,c.adj);}}
                 bool mir=c.adj[4]>0;if(ImGui::Checkbox("Mirror",&mir))c.adj[4]=mir;
                 if(Btn("Black & white"))c.adj[2]=-1; ImGui::SameLine(); if(Btn("Reset"))for(float&v:c.adj)v=0;}
-            if(tab==4){float old=c.spd;if(ImGui::SliderFloat("Speed",&c.spd,.25f,4,"%.2fx",ImGuiSliderFlags_Logarithmic)){c.spd=std::max(.25f,std::min(4.f,c.spd));float was=c.len;c.len*=old/c.spd;
+            if(tab==4){float old=c.spd;if(ImGui::SliderFloat("Speed##value",&c.spd,.25f,4,"%.2fx",ImGuiSliderFlags_Logarithmic)){c.spd=std::max(.25f,std::min(4.f,c.spd));float was=c.len;c.len*=old/c.spd;
                 for(auto&o:clips)if(&o!=&c&&o.track==c.track&&media[o.media].visual==media[c.media].visual&&o.start>=c.start+was-.01f)o.start+=c.len-was;}
                 ImGui::TextDisabled("Audio pitch changes with speed.");}
             if(tab<2){
-            if(tab==0&&!c.text.empty()){char b[200];snprintf(b,sizeof b,"%s",c.text.c_str());if(ImGui::InputText("Text",b,sizeof b)&&b[0])c.text=b;
+            if(tab==0&&!c.text.empty()){char b[1000];snprintf(b,sizeof b,"%s",c.text.c_str());if(ImGui::InputTextMultiline("Text",b,sizeof b,{0,80})&&b[0])c.text=b;
+                ImGui::TextDisabled("Shift+Enter: new line");
                 int v[8]={0,100,255,255,255,3,1,1};sscanf(c.style.c_str(),"%d %d %d %d %d %d %d %d",v,v+1,v+2,v+3,v+4,v+5,v+6,v+7);
                 float col[3]={v[2]/255.f,v[3]/255.f,v[4]/255.f};bool sh=v[6],ch=false;
                 ch|=ImGui::Combo("Font",&v[0],"Segoe\0Impact\0Georgia\0Consolas\0");ch|=ImGui::SliderInt("Size",&v[1],40,250,"%d%%");
@@ -606,17 +652,19 @@ int main(){
                 if(Btn("Normalize")){Media&m=media[c.media];if(m.job.valid())m.pcm=m.job.get();
                     float pk=0;for(size_t i=size_t(c.in*double(SR))*2,e=std::min(m.pcm.size(),size_t((c.in+c.len*c.spd)*double(SR))*2);i<e;i++)pk=std::max(pk,std::fabs(m.pcm[i]));
                     if(pk>.001f){c.p[6].k.clear();c.p[6].base=std::min(4.f,.89f/pk);say("Audio normalized");}else say("This clip has no audio");}} else if(prop==6)prop=0;
-            else if(Btn("Keyframe all"))for(int i=0;i<6;i++)c.p[i].set(s,c.p[i].at(s));
+            else if(Btn("Keyframe all"))for(int i:{0,1,2,3,4,5,7,8})c.p[i].set(s,c.p[i].at(s));
             if(tab==0){ImGui::SameLine();ImGui::Checkbox("Uniform scale",&lock);
                 ImVec2 f=fitOf(media[c.media]);float z=0;if(Btn("Fit"))z=1;ImGui::SameLine();if(Btn("Fill"))z=1/std::min(f.x,f.y);
-                if(z>0)for(int i=0;i<4;i++){c.p[i].k.clear();c.p[i].base=i<2?0:z;}}
-            for(int g=tab==0?0:4;g<(tab==0?4:5);g++){ImGui::PushID(g);int f=GF[g];
+                if(z>0)for(int i=0;i<4;i++){c.p[i].k.clear();c.p[i].base=i<2?0:z;}
+                bool mh=c.adj[4]>0; if(Btn(mh?"Mirrored: on":"Mirror"))c.adj[4]=!mh; ImGui::SameLine(); if(Btn(c.flipV?"Flipped: on":"Flip vertical"))c.flipV=!c.flipV;
+                ImGui::SameLine(); if(Btn("Reset perspective"))for(int i=7;i<9;i++){c.p[i].k.clear();c.p[i].base=0;}}
+            for(int g=0;g<6;g++){if((tab==0)==(g==4))continue;ImGui::PushID(g);int f=GF[g];
                 bool on=false,anim=false;for(int i=f;i<f+GC[g];i++){on|=keyAt(c.p[i],s)>=0;anim|=!c.p[i].k.empty();}
                 if(diamond(on,anim)){prop=f;if(on)dropKeys(c,g,s);else for(int i=f;i<f+GC[g];i++)c.p[i].set(s,c.p[i].at(s));}
                 ImGui::SameLine();ImGui::SetNextItemWidth(190);
-                float v[2]={c.p[f].at(s),GC[g]>1?c.p[f+1].at(s):0},old=v[0];float speed=g==1||g>2?.01f:1.f;
-                int n=(g==0||(g==1&&!lock))?2:1;
-                float mn=0,mx=g==3?1.f:4.f; bool lim=g>=3;
+                float v[2]={c.p[f].at(s),GC[g]>1?c.p[f+1].at(s):0},old=v[0];float speed=g==5?.5f:g==1||g>2?.01f:1.f;
+                int n=(g==0||g==5||(g==1&&!lock))?2:1;
+                float mn=g==5?-70.f:0.f,mx=g==5?70.f:g==3?1.f:4.f; bool lim=g>=3;
                 if(ImGui::DragScalarN(GN[g],ImGuiDataType_Float,v,n,speed,lim?&mn:nullptr,lim?&mx:nullptr,"%.2f",lim?ImGuiSliderFlags_AlwaysClamp:0)){prop=f;
                     if(g==1&&lock){v[1]=c.p[3].at(s)*(std::fabs(old)>.001f?v[0]/old:1);n=2;}
                     for(int i=0;i<n;i++){if(anim)c.p[f+i].set(s,v[i]);else c.p[f+i].base=v[i];}}
@@ -625,25 +673,38 @@ int main(){
              if(Btn("< Prev key")&&prev>-1e8f){stop();T=c.start+(prev-c.in)/c.spd;} ImGui::SameLine();
              if(Btn("Next key >")&&next<1e8f){stop();T=c.start+(next-c.in)/c.spd;}}
             Prop&p=c.p[prop]; int ki=-1; for(int i=0;i<(int)p.k.size();i++)if(p.k[i].t<=s+.001f)ki=i;
-            int grp=0;for(int g=0;g<5;g++)if(GF[g]==prop)grp=g;
+            int grp=0;for(int g=0;g<6;g++)if(GF[g]==prop)grp=g;
             ImGui::SeparatorText((string(GN[grp])+" curve").c_str());
             if(ki>=0){ Key&k=p.k[ki];
-                const char*nm[5]={"Linear","Smooth","Ease in","Ease out","Overshoot"};
-                const float pr[5][4]={{.33f,.33f,.67f,.67f},{.42f,0,.58f,1},{.55f,0,1,1},{0,0,.45f,1},{.34f,1.56f,.64f,1}};
-                for(int i=0;i<5;i++){if(i)ImGui::SameLine(); if(ImGui::SmallButton(nm[i])){k.x1=pr[i][0];k.y1=pr[i][1];k.x2=pr[i][2];k.y2=pr[i][3];k.hold=0;}}
-                bool h=k.hold!=0; if(ImGui::Checkbox("Hold",&h))k.hold=h; ImGui::SameLine();
-                bool rm=Btn("Remove keyframe");
-                ImVec2 o=ImGui::GetCursorScreenPos(); const float S=170; auto*dl=ImGui::GetWindowDrawList();
-                auto P=[&](float x,float y){return ImVec2(o.x+x*S*1.8f,o.y+S*(1.5f-y));};
-                dl->AddRect(P(0,1),P(1,0),IM_COL32(80,80,80,255));
-                dl->AddBezierCubic(P(0,0),P(k.x1,k.y1),P(k.x2,k.y2),P(1,1),LIME,3);
-                float*h_[2][2]={{&k.x1,&k.y1},{&k.x2,&k.y2}};
-                for(int i=0;i<2;i++){float&x=*h_[i][0],&y=*h_[i][1]; ImVec2 q=P(x,y);
-                    dl->AddLine(P((float)i,(float)i),q,WHITE); dl->AddCircleFilled(q,7,WHITE);
-                    ImGui::SetCursorScreenPos({q.x-9,q.y-9}); ImGui::PushID(i); ImGui::InvisibleButton("h",{18,18});
-                    if(ImGui::IsItemActive()){x=std::max(0.f,std::min(1.f,x+io.MouseDelta.x/(S*1.8f)));y=std::max(-.5f,std::min(1.5f,y-io.MouseDelta.y/S));}
-                    ImGui::PopID();}
-                ImGui::SetCursorScreenPos(o); ImGui::Dummy({S*1.8f,S*2});
+                struct Ease{const char*name;float x1,y1,x2,y2;int mode;};
+                static const Ease E[]={{"Linear",.33f,.33f,.67f,.67f,0},{"Smooth",.42f,0,.58f,1,0},{"Ease in",.55f,0,1,1,0},{"Ease out",0,0,.45f,1,0},{"Sine",.37f,0,.63f,1,0},
+                    {"Quad",.45f,0,.55f,1,0},{"Cubic",.65f,0,.35f,1,0},{"Quart",.76f,0,.24f,1,0},{"Expo",.87f,0,.13f,1,0},{"Circ",.85f,0,.15f,1,0},
+                    {"Fast start",.16f,1,.3f,1,0},{"Fast end",.7f,0,.84f,0,0},{"Overshoot",.34f,1.56f,.64f,1,0},{"Anticipate",.36f,0,.66f,-.56f,0},{"Back",.68f,-.6f,.32f,1.6f,0},
+                    {"Bounce",0,0,1,1,2},{"Elastic",0,0,1,1,3},{"Steps",0,0,1,1,4},{"Hold",0,0,1,1,1}};
+                const float gw=ImGui::GetContentRegionAvail().x; auto*dl=ImGui::GetWindowDrawList();
+                auto plot=[&](const Key&key,ImVec2 at,float w,float h,float th){ImVec2 pts[41];for(int n=0;n<41;n++){float u=n/40.f;pts[n]={at.x+u*w,at.y+h-shape(key,u)*h};}dl->AddPolyline(pts,41,LIME,0,th);};
+                for(int i=0;i<IM_ARRAYSIZE(E);i++){ImGui::PushID(100+i);if(i%5)ImGui::SameLine(0,4);ImVec2 at=ImGui::GetCursorScreenPos();const float bw=(gw-16)/5;
+                    Key t{0,0,E[i].x1,E[i].y1,E[i].x2,E[i].y2,E[i].mode};
+                    if(ImGui::Button("##e",{bw,40})){k.x1=t.x1;k.y1=t.y1;k.x2=t.x2;k.y2=t.y2;k.hold=t.hold;}
+                    if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",E[i].name);
+                    plot(t,{at.x+8,at.y+10},bw-16,20,1.5f);ImGui::PopID();}
+                bool rm=Btn("Remove keyframe"); ImGui::SameLine();
+                if(Btn("Apply to all"))for(int i=GF[grp];i<GF[grp]+GC[grp];i++)for(auto&q:c.p[i].k){q.x1=k.x1;q.y1=k.y1;q.x2=k.x2;q.y2=k.y2;q.hold=k.hold;}
+                const float S=110; ImVec2 o=ImGui::GetCursorScreenPos();
+                auto P=[&](float x,float y){return ImVec2(o.x+10+x*(gw-20),o.y+S*(1.7f-y));};
+                dl->AddRectFilled(o,{o.x+gw,o.y+S*2.4f},IM_COL32(20,20,20,255),8);
+                for(int i=0;i<=4;i++){dl->AddLine(P(i/4.f,0),P(i/4.f,1),IM_COL32(60,60,60,255));dl->AddLine(P(0,i/4.f),P(1,i/4.f),IM_COL32(60,60,60,255));}
+                plot(k,P(0,0),gw-20,S,3);
+                if(ki+1<(int)p.k.size()){float u=std::max(0.f,std::min(1.f,(s-k.t)/(p.k[ki+1].t-k.t)));dl->AddCircleFilled(P(u,shape(k,u)),6,IM_COL32(255,170,40,255));}
+                if(k.hold==0){float*h_[2][2]={{&k.x1,&k.y1},{&k.x2,&k.y2}};
+                    for(int i=0;i<2;i++){float&x=*h_[i][0],&y=*h_[i][1];ImVec2 q=P(x,y);
+                        dl->AddLine(P((float)i,(float)i),q,WHITE);dl->AddCircleFilled(q,8,WHITE);
+                        ImGui::SetCursorScreenPos({q.x-11,q.y-11});ImGui::PushID(i);ImGui::InvisibleButton("h",{22,22});
+                        if(ImGui::IsItemActive()){x=std::max(0.f,std::min(1.f,x+io.MouseDelta.x/(gw-20)));y=std::max(-.7f,std::min(1.7f,y-io.MouseDelta.y/S));}
+                        ImGui::PopID();}}
+                ImGui::SetCursorScreenPos(o);ImGui::Dummy({gw,S*2.4f});
+                if(k.hold==0){float b4[4]={k.x1,k.y1,k.x2,k.y2};
+                    if(ImGui::DragFloat4("Bezier",b4,.01f,-.7f,1.7f,"%.2f",ImGuiSliderFlags_AlwaysClamp)){k.x1=std::max(0.f,std::min(1.f,b4[0]));k.y1=b4[1];k.x2=std::max(0.f,std::min(1.f,b4[2]));k.y2=b4[3];}}
                 for(int i=GF[grp]+1;i<GF[grp]+GC[grp];i++){int j=keyAt(c.p[i],k.t);if(j>=0){Key q=k;q.v=c.p[i].k[j].v;c.p[i].k[j]=q;}}
                 if(rm)dropKeys(c,grp,k.t);
             } else ImGui::TextDisabled("Click <> to add a keyframe");
@@ -664,13 +725,14 @@ int main(){
          auto rowOf=[&](Clip&c){return media[c.media].visual?vr-1-c.track:vr+c.track;};
          ImGui::InvisibleButton("tl",{std::max(1.f,ImGui::GetContentRegionAvail().x),24+RH*(rows+1)});
          int row=int(std::floor((io.MousePos.y-o.y-24)/RH));
+         int before=sel;
          if(ImGui::IsItemActivated()){drag=1; dragV=vr; kfSel=false;
              if(io.MousePos.y>=o.y+24){int was=sel;sel=-1;float best=1e9f,mx=io.MousePos.x;
                  for(int i=0;i<(int)clips.size();i++){Clip&c=clips[i];if(rowOf(c)!=row)continue;float L=X(c.start),Rr=X(c.start+c.len);if(mx<L-9||mx>Rr+9)continue;
                      float d=(mx>=L&&mx<=Rr?0.f:10.f)-(i==was?1.f:0.f);if(d<best){best=d;sel=i;float g=std::min(18.f,(Rr-L)/3+2);drag=mx>Rr-g?3:mx<L+g?4:2;}}}
          }
-         if(ImGui::IsItemActivated()&&sel>=0&&std::fabs(io.MousePos.y-(o.y+24+row*RH+RH-11))<10){Clip&c=clips[sel];
-             for(auto&q:c.p)for(auto&k:q.k){float x=c.start+(k.t-c.in)/c.spd;if(std::fabs(X(x)-io.MousePos.x)<9){drag=5;kfSel=true;ktime=k.t;T=x;stop();}}}
+         if(ImGui::IsItemActivated()&&sel>=0&&sel==before&&rowOf(clips[sel])==row){Clip&c=clips[sel]; float ky=io.MousePos.y-(o.y+24+row*RH+RH-11);
+             for(auto&q:c.p)for(auto&k:q.k){float x=c.start+(k.t-c.in)/c.spd;if(hypotf(X(x)-io.MousePos.x,ky)<=8){drag=5;kfSel=true;kfClip=sel;ktime=k.t;T=x;stop();}}}
          if(ImGui::IsItemActivated()&&sel>=0)raw=clips[sel].start;
          auto nearT=[&](float t,bool head){float best=-1,d=9/zoom;auto test=[&](float e){if(std::fabs(t-e)<d){d=std::fabs(t-e);best=e;}};
              test(0);if(head)test(T);for(float t:marks)test(t);for(int i=0;i<(int)clips.size();i++)if(i!=sel||drag==1){test(clips[i].start);test(clips[i].start+clips[i].len);}return best;};
@@ -678,9 +740,9 @@ int main(){
          for(float t:marks)ImGui::GetWindowDrawList()->AddLine({X(t),o.y},{X(t),o.y+24+rows*RH},IM_COL32(255,170,40,220),2);
          if(ImGui::BeginDragDropTarget()){if(auto*pl=ImGui::AcceptDragDropPayload("M")){int i=*(const int*)pl->Data;place(i,mt,std::max(0,media[i].visual?vr-1-row:row-vr));}ImGui::EndDragDropTarget();}
          if(ImGui::IsItemActive()){
-             if(drag==5&&sel>=0){Clip&c=clips[sel];float nt=std::max(c.in,std::min(c.in+c.len*c.spd,c.in+(mt-c.start)*c.spd));
+             if(drag==5&&sel>=0){ if(ImGui::IsMouseDragging(0,4)){Clip&c=clips[sel];float nt=std::max(c.in,std::min(c.in+c.len*c.spd,c.in+(mt-c.start)*c.spd));
                  bool busy=false;for(auto&q:c.p){int a=keyAt(q,ktime),b=keyAt(q,nt);if(a>=0&&b>=0&&a!=b)busy=true;}
-                 if(!busy){for(auto&q:c.p){int a=keyAt(q,ktime);if(a>=0)q.k[a].t=nt;}ktime=nt;T=c.start+(nt-c.in)/c.spd;}}
+                 if(!busy){for(auto&q:c.p){int a=keyAt(q,ktime);if(a>=0)q.k[a].t=nt;}ktime=nt;T=c.start+(nt-c.in)/c.spd;}}}
              else if(drag==1){T=mt;stop();}
              else if(sel>=0){Clip&c=clips[sel]; bool vis=media[c.media].visual,img=media[c.media].image;
                  if(drag==2){raw+=io.MouseDelta.x/zoom; float st_=std::max(0.f,raw),g=snapOn?nearT(st_,true):-1;
@@ -706,26 +768,37 @@ int main(){
              if(!pcm.empty()){bool au=!media[c.media].visual;float amp=au?(RH-20)*.5f:8,mid=b.y-amp-3;
                  for(float x=std::max(a.x,x0);x<std::min(b.x,D.x);x+=2){size_t q=size_t((c.in+(x-a.x)/zoom*c.spd)*double(SR))*2,e=std::min(pcm.size(),q+size_t(2/zoom*c.spd*SR)*2);if(q>=pcm.size())break;
                      float h=0;for(size_t j=q,st=std::max<size_t>(16,((e-q)/64)&~size_t(1));j<e;j+=st)h=std::max(h,std::fabs(pcm[j]));h=std::min(1.f,h)*amp;dl->AddLine({x,mid-h},{x,mid+h+1},IM_COL32(198,244,50,200),1);}}
-             const string&n=c.text.empty()?media[c.media].path:c.text; string nm=n.substr(n.find_last_of("/\\")+1);
+             const string&n=c.text.empty()?media[c.media].path:c.text; string nm=n.substr(n.find_last_of("/\\")+1); std::replace(nm.begin(),nm.end(),'\n',' ');
              dl->PushClipRect(a,b,true); dl->AddText({a.x+(i==sel?18.f:6.f),a.y+4},WHITE,nm.c_str()); dl->PopClipRect();
              bool over=ImGui::IsWindowHovered()&&io.MousePos.x>a.x-9&&io.MousePos.x<b.x+9&&io.MousePos.y>a.y&&io.MousePos.y<b.y;
+             float hv=tb::Anim(ImGui::GetID((void*)(intptr_t)(i+1)),over?1.f:0.f);
+             if(hv>.01f)dl->AddRect({a.x-2*hv,a.y-2*hv},{b.x+2*hv,b.y+2*hv},IM_COL32(198,244,50,int(150*hv)),8,0,1.5f);
              if(i==sel||over){float g=std::min(14.f,(b.x-a.x)/3);for(int sd=0;sd<2;sd++){float gx=sd?b.x-g:a.x;dl->AddRectFilled({gx,a.y},{gx+g,b.y},i==sel?LIME:IM_COL32(255,255,255,120),6);
                  dl->AddLine({gx+g/2,a.y+14},{gx+g/2,b.y-14},IM_COL32(0,0,0,255),2);
                  if(over&&std::fabs(io.MousePos.x-(sd?b.x:a.x))<std::min(18.f,(b.x-a.x)/3+8))ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);}}
              for(auto&q:c.p)for(auto&k:q.k){float l=(k.t-c.in)/c.spd;if(l<0||l>c.len)continue;ImVec2 d(X(c.start+l),b.y-7);
-                 dl->AddNgonFilled(d,7,std::fabs(T-c.start-l)<.5f/FPS?WHITE:LIME,4);dl->AddNgon(d,7,IM_COL32(0,0,0,255),4,1.5f); if(kfSel&&i==sel&&std::fabs(k.t-ktime)<.5f/FPS)dl->AddCircle(d,11,WHITE,0,2);
-                 if(std::fabs(io.MousePos.x-d.x)<8&&std::fabs(io.MousePos.y-d.y)<9){string t="Keyframe:";for(int g=0;g<5;g++){bool h=false;for(int j=GF[g];j<GF[g]+GC[g];j++)h|=keyAt(c.p[j],k.t)>=0;if(h)t+=string(" ")+GN[g];}
+                 dl->AddNgonFilled(d,7,kfSel&&i==sel&&std::fabs(k.t-ktime)<.5f/FPS?WHITE:LIME,4);dl->AddNgon(d,7,IM_COL32(0,0,0,255),4,1.5f); if(kfSel&&i==sel&&std::fabs(k.t-ktime)<.5f/FPS)dl->AddCircle(d,11,WHITE,0,2);
+                 if(std::fabs(io.MousePos.x-d.x)<8&&std::fabs(io.MousePos.y-d.y)<9){string t="Keyframe:";for(int g=0;g<6;g++){bool h=false;for(int j=GF[g];j<GF[g]+GC[g];j++)h|=keyAt(c.p[j],k.t)>=0;if(h)t+=string(" ")+GN[g];}
                      ImGui::SetTooltip("%s (drag to move)",t.c_str());}}}
          if(guide>=0)dl->AddLine({X(guide),o.y},{X(guide),o.y+24+RH*rows},IM_COL32(0,255,110,255),2);
          static float head=0; if(playing||drag==1||std::fabs(head-T)>30)head=T; else ease_(head,T,22);
          dl->AddLine({X(head),o.y},{X(head),o.y+24+RH*rows},LIME,2);dl->AddTriangleFilled({X(head)-7,o.y},{X(head)+7,o.y},{X(head),o.y+10},LIME);
          if(cutFx>.02f){float w=26*(1-cutFx);dl->AddRectFilled({X(cutAt)-w,o.y+24},{X(cutAt)+w,o.y+24+RH*rows},IM_COL32(255,255,255,int(90*cutFx)),8);ease_(cutFx,0,8);}
+         for(auto&g:ghosts){float y=o.y+24+(g.visual?vr-1-g.track:vr+g.track)*RH+(RH-4)/2,k=g.life,cx=X(g.start+g.len/2),hw=g.len*zoom/2*(.6f+.4f*k);
+             dl->AddRectFilled({cx-hw,y-(RH-4)/2*k},{cx+hw,y+(RH-4)/2*k},IM_COL32(232,64,64,int(190*k)),6);g.life-=io.DeltaTime*3.5f;}
+         ghosts.erase(std::remove_if(ghosts.begin(),ghosts.end(),[](const Ghost&g){return g.life<=0;}),ghosts.end());
+         if(ImGui::GetDragDropPayload()&&row>=0&&row<rows&&ImGui::IsMouseHoveringRect({x0,o.y+24},{o.x+D.x,o.y+24+RH*rows})){
+             float y=o.y+24+row*RH,k=.5f+.5f*sinf(float(ImGui::GetTime())*7);
+             dl->AddRectFilled({x0,y},{o.x+D.x,y+RH-4},IM_COL32(198,244,50,int(20+30*k)),6);
+             dl->AddLine({X(mt),y},{X(mt),y+RH-4},IM_COL32(198,244,50,255),3);}
+         if(playing){float hx=X(head);for(int i=1;i<=3;i++)dl->AddLine({hx-i*3.f,o.y+10},{hx-i*3.f,o.y+24+RH*rows},IM_COL32(198,244,50,70/i),3);}
          scrub=drag==1&&!ex;
          dl->PopClipRect();
          for(int i=0;i<rows;i++)dl->AddText({o.x,o.y+30+i*RH},LIME,i<vr?"Video":"Audio");}
         ImGui::End(); ImGui::EndDisabled(); }
 
         if(del&&sel>=0&&sel<(int)clips.size()){Clip gone=clips[sel];clips.erase(clips.begin()+sel);sel=-1;
+            ghosts.push_back({gone.start,gone.len,gone.track,media[gone.media].visual,1.f});
             if(magnet&&gone.track==0&&media[gone.media].visual)for(auto&c:clips)if(c.track==0&&media[c.media].visual&&c.start>gone.start)c.start=std::max(0.f,c.start-gone.len);
             tidy(-1);}
         if(split){
@@ -742,15 +815,18 @@ int main(){
             if(T>=total()){T=total();stop();}
             if((T-scroll)*zoom>D.x-150)scrollTo=T;
         }
-        if(ex){ImGui::Begin("Exporting");ImGui::ProgressBar(float(exF)/std::max(1,exN),{300,0});
+        if(ex){ImGui::PushStyleVar(ImGuiStyleVar_Alpha,std::max(.05f,tb::FadeIn("exporting")));ImGui::Begin("Exporting");ImGui::ProgressBar(tb::Anim(ImGui::GetID("progress"),float(exF)/std::max(1,exN),8),{300,0});
+            {ImVec2 a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();float fill=(b.x-a.x)*exF/std::max(1,exN);
+             if(fill>1){auto*d=ImGui::GetWindowDrawList();float x=a.x+std::fmod(float(ImGui::GetTime())*180,fill+40)-40;
+                 d->PushClipRect(a,{a.x+fill,b.y},true);d->AddRectFilled({x,a.y},{x+26,b.y},IM_COL32(255,255,255,90),8);d->PopClipRect();}}
             float el=(SDL_GetTicks()-exStart)/1000.f;ImGui::Text("Frame %d of %d   |   about %.0f s left",exF,exN,exF?el*(exN-exF)/exF:0.f);
-            if(Btn("Cancel")){exCancel=true;exN=exF;}ImGui::End();}
+            if(Btn("Cancel")){exCancel=true;exN=exF;}ImGui::End();ImGui::PopStyleVar();}
         if(!home&&!ex&&!clips.empty()&&SDL_GetTicks()-autoAt>30000){autoAt=SDL_GetTicks();if(!save("autosave.cflow"))say("Autosave failed");}
         if(!toast.empty()&&SDL_GetTicks()-toastAt<2500){float t=(SDL_GetTicks()-toastAt)/1000.f,k=std::min(1.f,std::min(t*5,(2.5f-t)*4)),e=1-(1-k)*(1-k)*(1-k);
             ImVec2 ts=ImGui::CalcTextSize(toast.c_str());float w=(ts.x+36)*e,cx=io.DisplaySize.x/2,y=io.DisplaySize.y-60*e;auto*f=ImGui::GetForegroundDrawList();
             f->AddRectFilled({cx-w/2,y},{cx+w/2,y+36},IM_COL32(198,244,50,int(255*e)),18);f->PushClipRect({cx-w/2,y},{cx+w/2,y+36},true);f->AddText({cx-ts.x/2,y+18-ts.y/2},IM_COL32(10,10,10,255),toast.c_str());f->PopClipRect();}
         if(home!=wasHome){page=0;wasHome=home;enterAt=SDL_GetTicks();} page+=(1-page)*(1-expf(-io.DeltaTime*8));
-        if(page<.995f)ImGui::GetForegroundDrawList()->AddRectFilled({0,0},D,IM_COL32(10,10,10,int((1-page)*255)));
+        if(page<.995f)ImGui::GetForegroundDrawList()->AddRectFilled({0,tb::H},io.DisplaySize,IM_COL32(10,10,10,int((1-page)*255)));
         if(playing&&!ex)for(auto&c:clips)if(c.text.empty()&&media[c.media].visual&&c.start>T&&c.start-T<1.5f){if(!c.dec)c.dec=std::make_shared<Dec>();c.dec->prime(media[c.media],c.in);}
         if(SDL_GetTicks()<splashEnd+350){Uint32 now=SDL_GetTicks();float t=(now-splashStart)/1000.f,al=now<splashEnd?1.f:1-(now-splashEnd)/350.f;
             auto cl=[](float v){return std::max(0.f,std::min(1.f,v));}; auto back=[&](float v){v=cl(v)-1;return 1+2.7f*v*v*v+1.7f*v*v;};
@@ -767,10 +843,11 @@ int main(){
         ImGui::Render();
         for(Uint32 t0=SDL_GetTicks();ex&&SDL_GetTicks()-t0<100;){
             SDL_SetRenderTarget(R,target); SDL_SetRenderDrawColor(R,0,0,0,255); SDL_RenderClear(R);
-            compose(float(exF)/FPS,[&](Clip&c,SDL_Texture*t,ImVec2*v,int a){SDL_Vertex q[4];
-                for(int i=0;i<4;i++){ImVec2 u=uvOf(c,(i==1||i==2)?1-c.cr:c.cl,i>1?1-c.cb:c.ct);q[i]={{v[i].x,v[i].y},{255,255,255,(Uint8)a},{u.x,u.y}};}
-                const int id[6]={0,1,2,0,2,3}; SDL_RenderGeometry(R,t,q,4,id,6);});
-            std::vector<uint8_t> px(size_t(W)*H*4); SDL_RenderReadPixels(R,nullptr,SDL_PIXELFORMAT_RGBA32,px.data(),W*4);
+            compose(float(exF)/FPS,[&](Clip&c,SDL_Texture*t,ImVec2*v,int a){
+                for(int j=0;j<GRID;j++)for(int i=0;i<GRID;i++){SDL_Vertex q[4];const int ci[4]={i,i+1,i+1,i},cj[4]={j,j,j+1,j+1};
+                    for(int n=0;n<4;n++){ImVec2 p=v[cj[n]*(GRID+1)+ci[n]],u=gridUV(c,ci[n],cj[n]);q[n]={{p.x,p.y},{255,255,255,(Uint8)a},{u.x,u.y}};}
+                    const int id[6]={0,1,2,0,2,3}; SDL_RenderGeometry(R,t,q,4,id,6);}});
+            static std::vector<uint8_t> px; px.resize(size_t(W)*H*4); SDL_RenderReadPixels(R,nullptr,SDL_PIXELFORMAT_RGBA32,px.data(),W*4);
             bool fail=fwrite(px.data(),1,px.size(),ex)!=px.size(); SDL_SetRenderTarget(R,nullptr);
             if(++exF>=exN||fail){bool bad=pipeClose(ex)!=0||fail;ex=nullptr;remove("audio.f32");
                 if(exCancel||bad){std::error_code e;std::filesystem::remove(std::filesystem::u8path(exOut),e);}
