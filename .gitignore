@@ -1,0 +1,5 @@
+build/
+dist/
+*.exe
+*.cflow
+*.f32
