@@ -6,6 +6,8 @@
 <p align="center"><img src="docs/screenshot.png" alt="ColorFlow editor" width="900"></p>
 -->
 
+**Version 1.3.0** · [Changelog](CHANGELOG.md)
+
 ## Contents
 [Features](#features) · [Installation](#installation) · [Quick start](#quick-start) · [Shortcuts](#shortcuts) · [Building](#building-from-source) · [Limitations](#known-limitations) · [License](#license)
 
@@ -14,9 +16,16 @@
 **Editing**
 - Multi-track timeline with trimming, snapping, magnet mode and markers
 - Keyframes for position, scale, rotation, opacity and volume
+- Parent & Link: child layers follow the parent's position, scale and rotation
+- Motion blur per layer, with adjustable shutter angle
+- Effects tab in the properties panel, with motion blur and Camera Shake
+- Camera Shake effect that shakes every layer on the tracks below it
 - Easing curve editor with presets, bounce, elastic and steps
 - Mirror, vertical flip and animatable 3D perspective
 - Speed control, fades and simple transitions
+- Chroma key with color picker, softness and spill removal
+- Speed curves with presets and editable points
+- Paste or drag images straight from the browser
 - Color filters, brightness, contrast and saturation
 - Multi-line text (`Shift+Enter`) with font, size, color, outline, shadow and alignment
 - Fit, fill and crop for any aspect ratio
@@ -26,7 +35,7 @@
 
 **Export**
 - MP4 (H.264 or H.265), MP3 and WAV
-- NVIDIA NVENC, AMD AMF and Intel Quick Sync, with CPU fallback
+- NVIDIA NVENC acceleration (NVIDIA only), with CPU fallback
 - Bitrate options and presets for YouTube, TikTok/Reels and square posts
 
 **Projects**
@@ -54,7 +63,7 @@ The installer is not code-signed, so Windows SmartScreen may show a warning. Cli
 | `B` or `S` | Split at the playhead |
 | `Q` / `W` | Trim the selected clip before / after the playhead |
 | `Delete` or `Backspace` | Delete the selected clip or keyframe |
-| `Ctrl+C` / `Ctrl+V` | Copy and paste a clip or keyframe |
+| `Ctrl+C` / `Ctrl+V` | Copy and paste a clip or keyframe; `Ctrl+V` also pastes images, files and text copied in Windows |
 | `Ctrl+Shift+V` | Paste properties onto the selected clip |
 | `Ctrl+D` | Duplicate clip |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
@@ -68,10 +77,11 @@ The installer is not code-signed, so Windows SmartScreen may show a warning. Cli
 | `Ctrl` + wheel | Zoom the timeline |
 | Middle-button drag | Pan the timeline |
 | Wheel on preview | Scale the selected layer |
+| `Ctrl` + wheel on preview | Zoom out to see outside the frame |
 | Double-click on preview | Fit the layer to the screen |
 
 ## Building from source
-Requirements: CMake, Git, Visual Studio Build Tools with C++, FFmpeg and an internet connection. `scripts\install_requirements.bat` installs them with winget.
+Requirements: CMake, Git, Visual Studio Build Tools with C++ and an internet connection. `scripts\build.bat` downloads FFmpeg 7.0.2 automatically. NVIDIA GPU acceleration requires driver 551.76 or newer. `scripts\install_requirements.bat` installs them with winget.
 
 ```bat
 scripts\build.bat
@@ -94,7 +104,7 @@ scripts\build_installer.bat
 | `docs/` | Images used by this README |
 
 ## Known limitations
-- No effects library, masks, blending modes, LUTs or speed curves yet
+- No effects library, masks, blending modes or LUTs yet
 - Timeline thumbnails repeat the first frame
 - No track locking, mute or solo, and no multi-clip selection
 
@@ -102,4 +112,4 @@ scripts\build_installer.bat
 Bug reports and pull requests are welcome. When reporting a bug, include your Windows version, GPU, the video format and the steps to reproduce it.
 
 ## License
-ColorFlow is released under the [MIT License](LICENSE). The installer bundles FFmpeg 7.1.1, licensed under the GPL ([build and source information](https://github.com/GyanD/codexffmpeg)).
+ColorFlow is released under the [MIT License](LICENSE). The installer bundles FFmpeg 7.0.2, licensed under the GPL ([build and source information](https://github.com/GyanD/codexffmpeg)).

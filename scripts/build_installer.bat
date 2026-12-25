@@ -6,10 +6,10 @@ if not exist dist mkdir dist
 set "EXE=build\Release\ColorFlow.exe"
 if not exist "%EXE%" set "EXE=build\ColorFlow.exe"
 copy /y "%EXE%" dist\ >nul || goto fail
-set "V=ffmpeg-7.1.1-essentials_build"
+set "V=ffmpeg-7.0.2-essentials_build"
 if exist dist\ffmpeg.exe if exist dist\ffprobe.exe if exist dist\FFmpeg-LICENSE.txt goto nsis
 echo Downloading FFmpeg...
-curl -fL -o build\ffmpeg.zip https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/%V%.zip || goto fail
+curl -fL -o build\ffmpeg.zip https://github.com/GyanD/codexffmpeg/releases/download/7.0.2/%V%.zip || goto fail
 tar -xf build\ffmpeg.zip -C build || goto fail
 copy /y build\%V%\bin\ffmpeg.exe dist\ >nul || goto fail
 copy /y build\%V%\bin\ffprobe.exe dist\ >nul || goto fail

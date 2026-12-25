@@ -12,7 +12,7 @@
 namespace tb {
 constexpr float H = 34.0f, BW = 46.0f;
 const ImU32 BG = IM_COL32(14,14,14,255), FG = IM_COL32(235,235,235,255),
-            ACCENT = IM_COL32(204,255,68,255), DANGER = IM_COL32(232,64,64,255);
+            ACCENT = IM_COL32(12,218,44,255), DANGER = IM_COL32(232,64,64,255);
 
 // Eases toward the target, independent of frame rate
 inline float Anim(ImGuiID id, float target, float speed = 14.0f) {
@@ -125,13 +125,11 @@ inline void Draw(SDL_Window* w, const char* title, bool active = false) {
         float W = ImGui::GetWindowWidth();
         ImDrawList* d = ImGui::GetWindowDrawList();
         float act = Anim(ImGui::GetID("active"), active ? 1.0f : 0.0f, 6.0f), now = (float)ImGui::GetTime();
-        float g = act * (1.0f + std::sin(now*6.0f));
-        d->AddTriangleFilled(ImVec2(o.x+14-g, o.y+10-g), ImVec2(o.x+14-g, o.y+24+g), ImVec2(o.x+26+g, o.y+17), ACCENT);
-        d->AddText(ImVec2(o.x+36, o.y+(H-ImGui::GetFontSize())*0.5f), FG, title);
-        d->AddLine(ImVec2(o.x, o.y+H-1), ImVec2(o.x+W, o.y+H-1), IM_COL32(204,255,68,70));
+        d->AddText(ImVec2(o.x+14, o.y+(H-ImGui::GetFontSize())*0.5f), FG, title);
+        d->AddLine(ImVec2(o.x, o.y+H-1), ImVec2(o.x+W, o.y+H-1), IM_COL32(12,218,44,70));
         if (act > 0.01f) {
             float x = o.x + std::fmod(now*320.0f, W+160.0f) - 160.0f;
-            ImU32 on = IM_COL32(204,255,68,int(255*act)), off = IM_COL32(204,255,68,0);
+            ImU32 on = IM_COL32(12,218,44,int(255*act)), off = IM_COL32(12,218,44,0);
             d->AddRectFilledMultiColor(ImVec2(x, o.y+H-2), ImVec2(x+80, o.y+H), off, on, on, off);
             d->AddRectFilledMultiColor(ImVec2(x+80, o.y+H-2), ImVec2(x+160, o.y+H), on, off, off, on);
         }
@@ -161,10 +159,16 @@ inline float FadeIn(const char* key) {
     return *a;
 }
 
+inline Uint32 lastInput = 0;
+inline void Wake() { lastInput = SDL_GetTicks(); }
+
 // Saves CPU: call at the top of the loop, before SDL_PollEvent
 inline void Idle(SDL_Window* w, bool busy) {
+    if (busy) return;
     Uint32 f = SDL_GetWindowFlags(w);
-    if (!busy && ((f & SDL_WINDOW_MINIMIZED) || !(f & SDL_WINDOW_INPUT_FOCUS)))
+    if ((f & SDL_WINDOW_MINIMIZED) || !(f & SDL_WINDOW_INPUT_FOCUS))
         SDL_WaitEventTimeout(nullptr, 100);
+    else if (SDL_GetTicks() - lastInput > 3000)
+        SDL_WaitEventTimeout(nullptr, 33); // about 30 fps while nothing is happening
 }
 }
