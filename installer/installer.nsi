@@ -37,7 +37,7 @@ Section "ColorFlow"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   WriteRegStr HKCU "Software\ColorFlow" "Dir" "$INSTDIR"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "ColorFlow"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.3.0"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.4.0"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\colorflow-cf.ico"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd

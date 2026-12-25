@@ -6,7 +6,7 @@
 <p align="center"><img src="docs/screenshot.png" alt="ColorFlow editor" width="900"></p>
 -->
 
-**Version 1.3.0** · [Changelog](CHANGELOG.md)
+**Version 1.4.0** · [Changelog](CHANGELOG.md)
 
 ## Contents
 [Features](#features) · [Installation](#installation) · [Quick start](#quick-start) · [Shortcuts](#shortcuts) · [Building](#building-from-source) · [Limitations](#known-limitations) · [License](#license)

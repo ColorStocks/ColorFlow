@@ -1,5 +1,5 @@
 #define SDL_MAIN_HANDLED
-#define APP_NAME "ColorFlow 1.3.0"
+#define APP_NAME "ColorFlow 1.4.0"
 #include <SDL.h>
 #include <filesystem>
 #include <imgui.h>

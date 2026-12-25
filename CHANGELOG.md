@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 **Changed**
+- Installer bundles FFmpeg 7.0.2, so NVENC works with older NVIDIA drivers
 - GPU acceleration is now NVIDIA only (NVENC export, CUDA decoding); AMD AMF and Intel Quick Sync were removed
 - Dropping a clip on a busy track opens a new track there
 
